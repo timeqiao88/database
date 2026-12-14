@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PostgreSQL 16→17 自动化升级流水线</title>
+<script src="https://image.uc.cn/s/uae/g/3n/mos-production/mermaid.min.js"></script>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif; background: #f5f7fa; margin: 0; }
+  .page-wrapper { max-width: 1200px; margin: 0 auto; padding: 40px 32px; }
+  .card { background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); padding: 24px; margin-bottom: 32px; }
+  .card h2 { margin: 0 0 4px; font-size: 20px; color: #1f2d3d; }
+  .card p.sub { margin: 0 0 16px; font-size: 13px; color: #6b7a8d; }
+  .mermaid { display: flex; justify-content: center; background: #fff; }
+  .note { font-size: 13px; color: #8a6d3b; background: #fcf8e3; border-radius: 8px; padding: 10px 14px; margin-top: 14px; line-height: 1.7; }
+  @media (max-width: 768px) {
+    .page-wrapper { padding: 20px 16px; }
+    .card { padding: 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="page-wrapper">
+
+  <div class="card" id="chart-overview" data-chart="true">
+    <h2>图 1 · 整体升级流水线（run_all.py 编排）</h2>
+    <p class="sub">本机 Python + boto3 经 AWS SSM 下发 shell 到 EC2（us-east-2）；红色为失败退出点，绿色为完成态</p>
+    <pre class="mermaid">
+flowchart TD
+  S(["run_all.py 启动"]) --> H1["① pg_health.py 前检<br/>16 运行 @5432"]
+  H1 --> B1["② bed.py<br/>查当前版本 + repoquery"]
+  B1 --> B2["Python 确定性计算<br/>下一主版本最新版 17.10"]
+  B2 --> B3["Bedrock 仅生成解释<br/>temperature=0"]
+  B3 --> BV{"逐字段校验<br/>与计算值一致?"}
+  BV -->|"否 raise"| X1(["退出码非0<br/>流水线中止"])
+  BV -->|是| B4["写决策 JSON 到 /tmp<br/>(下游未读取,仅留档)"]
+  B4 --> I1["③ install_software.py<br/>装 PGDG 仓库+验签<br/>下载并安装 17 RPM"]
+  I1 --> I2["initdb 空壳集群<br/>17 启动 @5433<br/>16 仍在 @5432"]
+  I2 -->|"安装/启动失败"| X2(["退出码非0<br/>流水线中止"])
+  I2 --> U1["④ upgrade17.py<br/>pg_upgrade 数据迁移<br/>(细节见图2)"]
+  U1 -->|"迁移失败"| X3(["退出码非0<br/>流水线中止"])
+  U1 --> H2["⑤ pg_health.py 复检<br/>17 运行 @5432"]
+  H2 --> DONE(["升级完成"])
+  R["cleanup_postgre17.py<br/>演练重置:删17 恢复16@5432<br/>(不在流水线内)"]
+  O["olama.py<br/>本地 Ollama 冒烟测试<br/>(与流水线无关)"]
+  classDef fail fill:#fde8e8,stroke:#c0392b,color:#922b21;
+  classDef ok fill:#e8f8f0,stroke:#1e8449,color:#145a32;
+  classDef side fill:#f4f6f7,stroke:#95a5a6,color:#5d6d7e,stroke-dasharray: 5 5;
+  class X1,X2,X3 fail;
+  class DONE ok;
+  class R,O side;
+    </pre>
+    <div class="note">⚠️ 已知缺陷：pg_health.py 失败时只打印 FAILED、退出码仍为 0，且只 sleep(5) 查一次结果不轮询——前检/复检实际拦不住流水线；真正能中止流程的只有 bed / install / upgrade 三步（失败会 raise）。</div>
+  </div>
+
+  <div class="card" id="chart-upgrade" data-chart="true">
+    <h2>图 2 · upgrade17.py 核心迁移细节（含端口切换）</h2>
+    <p class="sub">pg_upgrade 默认 copy 模式：数据复制、旧目录保留可回退；预检先行、失败先打日志再退出</p>
+    <pre class="mermaid">
+flowchart TD
+  A(["开始"]) --> IDEM{"17 已在 @5432 运行<br/>且版本号 ≥ 170000?"}
+  IDEM -->|"是(幂等)"| SKIP(["已升级过,直接退出"])
+  IDEM -->|否| DET["探测 16 数据目录<br/>校验 PG_VERSION=16"]
+  DET -->|"找不到或非16"| F1(["exit 1"])
+  DET --> STOP["systemctl 停 16/17<br/>pg_ctl 补刀 + 清 pid"]
+  STOP --> REC["短暂拉起 16 再干净停<br/>完成 crash recovery<br/>(pg_upgrade 前置条件)"]
+  REC --> NEW["旧 17 目录改名备份<br/>重新 initdb 全新目标<br/>17 临时 @5433"]
+  NEW --> CHK{"pg_upgrade --check<br/>兼容性预检"}
+  CHK -->|失败| F2(["tail 升级日志<br/>exit 非0"])
+  CHK -->|通过| UP{"pg_upgrade 正式迁移<br/>16目录 → 17目录"}
+  UP -->|失败| F3(["tail 升级日志<br/>exit 非0"])
+  UP -->|成功| PORT["17 端口 5433 → 5432<br/>disable 16 / enable 17"]
+  PORT --> READY{"pg_isready @5432<br/>轮询 30 次 x 2秒"}
+  READY -->|超时| F4(["exit 1"])
+  READY -->|就绪| LINK["psql 等客户端软链<br/>切到 /usr/pgsql-17/bin"]
+  LINK --> FIN(["升级完成<br/>建议 vacuumdb<br/>--all --analyze-in-stages"])
+  classDef fail fill:#fde8e8,stroke:#c0392b,color:#922b21;
+  classDef ok fill:#e8f8f0,stroke:#1e8449,color:#145a32;
+  class F1,F2,F3,F4 fail;
+  class FIN,SKIP ok;
+    </pre>
+    <div class="note">端口时间线：全程 16 占 5432 提供服务 → install 阶段 17 空壳跑 5433 共存 → 迁移时两库全停 → 迁移成功后 17 切回 5432、16 停用。统计信息不随 pg_upgrade 迁移，收尾必须重新 ANALYZE。</div>
+  </div>
+
+</div>
+<script>
+  mermaid.initialize({ startOnLoad: false, theme: 'default', flowchart: { useMaxWidth: true } });
+  mermaid.run({ nodes: document.querySelectorAll('.mermaid') });
+</script>
+</body>
+</html>
