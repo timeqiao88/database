@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bi-directional Replication with pglogical</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #020617;
+    font-family: 'JetBrains Mono', monospace;
+    color: #e2e8f0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 40px 20px;
+    min-height: 100vh;
+  }
+  .header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+  .pulse-dot {
+    width: 10px;
+    height: 10px;
+    background: #22d3ee;
+    border-radius: 50%;
+    animation: pulse 2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.4); }
+    50% { opacity: 0.7; box-shadow: 0 0 0 8px rgba(34, 211, 238, 0); }
+  }
+  h1 {
+    font-size: 22px;
+    font-weight: 700;
+    color: #f1f5f9;
+    letter-spacing: -0.5px;
+  }
+  .subtitle {
+    font-size: 12px;
+    color: #64748b;
+    margin-bottom: 30px;
+    text-align: center;
+    max-width: 700px;
+    line-height: 1.6;
+  }
+  .diagram-card {
+    background: #0f172a;
+    border: 1px solid #1e293b;
+    border-radius: 12px;
+    padding: 20px;
+    margin-bottom: 30px;
+    overflow-x: auto;
+  }
+  svg text { font-family: 'JetBrains Mono', monospace; }
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+    max-width: 1100px;
+    width: 100%;
+    margin-bottom: 20px;
+  }
+  .card {
+    background: #0f172a;
+    border: 1px solid #1e293b;
+    border-radius: 10px;
+    padding: 18px;
+  }
+  .card-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .card-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+  .card-dot.cyan { background: #22d3ee; }
+  .card-dot.emerald { background: #34d399; }
+  .card-dot.violet { background: #a78bfa; }
+  .card h3 {
+    font-size: 13px;
+    font-weight: 600;
+    color: #f1f5f9;
+  }
+  .card ul {
+    list-style: none;
+    font-size: 11px;
+    color: #94a3b8;
+    line-height: 1.8;
+  }
+  .footer {
+    font-size: 10px;
+    color: #475569;
+    margin-top: 10px;
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div class="pulse-dot"></div>
+  <h1>Bi-directional Replication — pglogical</h1>
+</div>
+<p class="subtitle">
+  Two PostgreSQL instances act as both publisher and subscriber simultaneously.
+  Writes on either node propagate to the other via pglogical's logical replication layer,
+  enabling multi-region active-active deployments.
+</p>
+
+<div class="diagram-card">
+<svg width="1060" height="620" viewBox="0 0 1060 620" xmlns="http://www.w3.org/2000/svg">
+  <!-- Background Grid -->
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+    </pattern>
+    <marker id="arrow-emerald" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#34d399"/>
+    </marker>
+    <marker id="arrow-cyan" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#22d3ee"/>
+    </marker>
+    <marker id="arrow-violet" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#a78bfa"/>
+    </marker>
+    <marker id="arrow-rose" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#fb7185"/>
+    </marker>
+  </defs>
+  <rect width="1060" height="620" fill="url(#grid)"/>
+
+  <!-- ============ CONNECTION ARROWS (drawn first, behind boxes) ============ -->
+
+  <!-- Node A -> pglogical A (write path down) -->
+  <path d="M 250 175 L 250 230" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrow-emerald)"/>
+  <text x="262" y="207" font-size="9" fill="#34d399">writes</text>
+
+  <!-- Node B -> pglogical B (write path down) -->
+  <path d="M 810 175 L 810 230" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrow-emerald)"/>
+  <text x="822" y="207" font-size="9" fill="#334155" style="fill:#34d399">writes</text>
+
+  <!-- pglogical A -> pglogical B (top arrow: A publishes to B) -->
+  <path d="M 370 270 L 690 270" stroke="#22d3ee" stroke-width="2.5" fill="none" marker-end="url(#arrow-cyan)"/>
+  <text x="470" y="260" font-size="10" fill="#22d3ee" font-weight="600">logical replication stream</text>
+  <text x="480" y="285" font-size="8" fill="#64748b">publication → subscription</text>
+
+  <!-- pglogical B -> pglogical A (bottom arrow: B publishes to A) -->
+  <path d="M 690 330 L 370 330" stroke="#a78bfa" stroke-width="2.5" fill="none" marker-end="url(#arrow-violet)"/>
+  <text x="468" y="352" font-size="10" fill="#a78bfa" font-weight="600">logical replication stream</text>
+  <text x="485" y="367" font-size="8" fill="#64748b">publication → subscription</text>
+
+  <!-- pglogical A -> Node A (apply path up) -->
+  <path d="M 220 230 L 220 175" stroke="#fb7185" stroke-width="1.5" fill="none" stroke-dasharray="6,4" marker-end="url(#arrow-rose)"/>
+  <text x="120" y="207" font-size="9" fill="#fb7185">apply remote</text>
+
+  <!-- pglogical B -> Node B (apply path up) -->
+  <path d="M 840 230 L 840 175" stroke="#fb7185" stroke-width="1.5" fill="none" stroke-dasharray="6,4" marker-end="url(#arrow-rose)"/>
+  <text x="852" y="207" font-size="9" fill="#fb7185">apply remote</text>
+
+  <!-- ============ NODE A (Left PostgreSQL Instance) ============ -->
+  <!-- Opaque background -->
+  <rect x="130" y="60" width="240" height="115" rx="6" fill="#0f172a"/>
+  <!-- Styled rect -->
+  <rect x="130" y="60" width="240" height="115" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="250" y="88" font-size="14" font-weight="700" fill="#f1f5f9" text-anchor="middle">PostgreSQL Node A</text>
+  <text x="250" y="106" font-size="9" fill="#94a3b8" text-anchor="middle">Region 1 · Active</text>
+  <line x1="150" y1="116" x2="350" y2="116" stroke="#1e293b" stroke-width="1"/>
+  <text x="150" y="134" font-size="9" fill="#34d399">● publisher + subscriber</text>
+  <text x="150" y="150" font-size="8" fill="#64748b">accepts local writes</text>
+  <text x="150" y="163" font-size="8" fill="#64748b">applies remote changes</text>
+
+  <!-- ============ NODE B (Right PostgreSQL Instance) ============ -->
+  <rect x="690" y="60" width="240" height="115" rx="6" fill="#0f172a"/>
+  <rect x="690" y="60" width="240" height="115" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
+  <text x="810" y="88" font-size="14" font-weight="700" fill="#f1f5f9" text-anchor="middle">PostgreSQL Node B</text>
+  <text x="810" y="106" font-size="9" fill="#94a3b8" text-anchor="middle">Region 2 · Active</text>
+  <line x1="710" y1="116" x2="910" y2="116" stroke="#1e293b" stroke-width="1"/>
+  <text x="710" y="134" font-size="9" fill="#34d399">● publisher + subscriber</text>
+  <text x="710" y="150" font-size="8" fill="#64748b">accepts local writes</text>
+  <text x="710" y="163" font-size="8" fill="#64748b">applies remote changes</text>
+
+  <!-- ============ pglogical A (Left) ============ -->
+  <rect x="130" y="230" width="240" height="130" rx="6" fill="#0f172a"/>
+  <rect x="130" y="230" width="240" height="130" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="250" y="258" font-size="13" font-weight="700" fill="#f1f5f9" text-anchor="middle">pglogical (Node A)</text>
+  <text x="250" y="275" font-size="9" fill="#94a3b8" text-anchor="middle">Logical Replication Layer</text>
+  <line x1="150" y1="285" x2="350" y2="285" stroke="#1e293b" stroke-width="1"/>
+  <text x="150" y="303" font-size="8" fill="#22d3ee">▸ publications (outbound)</text>
+  <text x="150" y="318" font-size="8" fill="#22d3ee">▸ subscriptions (inbound)</text>
+  <text x="150" y="333" font-size="8" fill="#22d3ee">▸ selective table inclusion</text>
+  <text x="150" y="348" font-size="8" fill="#22d3ee">▸ schema-level control</text>
+
+  <!-- ============ pglogical B (Right) ============ -->
+  <rect x="690" y="230" width="240" height="130" rx="6" fill="#0f172a"/>
+  <rect x="690" y="230" width="240" height="130" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="810" y="258" font-size="13" font-weight="700" fill="#f1f5f9" text-anchor="middle">pglogical (Node B)</text>
+  <text x="810" y="275" font-size="9" fill="#94a3b8" text-anchor="middle">Logical Replication Layer</text>
+  <line x1="710" y1="285" x2="910" y2="285" stroke="#1e293b" stroke-width="1"/>
+  <text x="710" y="303" font-size="8" fill="#22d3ee">▸ publications (outbound)</text>
+  <text x="710" y="318" font-size="8" fill="#22d3ee">▸ subscriptions (inbound)</text>
+  <text x="710" y="333" font-size="8" fill="#22d3ee">▸ selective table inclusion</text>
+  <text x="710" y="348" font-size="8" fill="#22d3ee">▸ schema-level control</text>
+
+  <!-- ============ BIDIRECTIONAL FLOW LABEL ============ -->
+  <rect x="430" y="395" width="200" height="36" rx="6" fill="#0f172a"/>
+  <rect x="430" y="395" width="200" height="36" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="530" y="417" font-size="11" font-weight="700" fill="#fbbf24" text-anchor="middle">BIDIRECTIONAL FLOW</text>
+
+  <!-- Curved arrows from flow label to both nodes -->
+  <path d="M 430 413 C 350 413, 300 380, 260 365" stroke="#fbbf24" stroke-width="1.5" fill="none" stroke-dasharray="6,4"/>
+  <path d="M 630 413 C 710 413, 760 380, 800 365" stroke="#fbbf24" stroke-width="1.5" fill="none" stroke-dasharray="6,4"/>
+
+  <!-- ============ KEY FEATURES BOX ============ -->
+  <rect x="130" y="460" width="800" height="130" rx="8" fill="#0f172a"/>
+  <rect x="130" y="460" width="800" height="130" rx="8" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1" stroke-dasharray="8,4"/>
+  <text x="155" y="486" font-size="12" font-weight="700" fill="#f1f5f9">Why pglogical for Bi-directional Replication?</text>
+
+  <text x="155" y="510" font-size="9" fill="#34d399">✓  Both nodes are publisher AND subscriber simultaneously</text>
+  <text x="155" y="528" font-size="9" fill="#22d3ee">✓  Logical replication at the publication layer (not physical streaming)</text>
+  <text x="155" y="546" font-size="9" fill="#a78bfa">✓  Selective table inclusion — replicate only what you need</text>
+  <text x="155" y="564" font-size="9" fill="#fbbf24">✓  Schema-level control — filter by schema, table, or row</text>
+  <text x="550" y="510" font-size="9" fill="#fb7185">✓  Multi-region active-active deployments</text>
+  <text x="550" y="528" font-size="9" fill="#fb923c">✓  Distributed workload support</text>
+  <text x="550" y="546" font-size="9" fill="#94a3b8">✓  Writes on either node propagate to the other</text>
+
+  <!-- ============ LEGEND ============ -->
+  <rect x="870" y="460" width="160" height="130" rx="6" fill="#0f172a"/>
+  <rect x="870" y="460" width="160" height="130" rx="6" fill="rgba(15, 23, 42, 0.8)" stroke="#334155" stroke-width="1"/>
+  <text x="885" y="482" font-size="10" font-weight="700" fill="#f1f5f9">Legend</text>
+
+  <line x1="885" y1="498" x2="910" y2="498" stroke="#34d399" stroke-width="2"/>
+  <text x="918" y="502" font-size="8" fill="#94a3b8">Local writes</text>
+
+  <line x1="885" y1="516" x2="910" y2="516" stroke="#22d3ee" stroke-width="2.5"/>
+  <text x="918" y="520" font-size="8" fill="#94a3b8">Replication A→B</text>
+
+  <line x1="885" y1="534" x2="910" y2="534" stroke="#a78bfa" stroke-width="2.5"/>
+  <text x="918" y="538" font-size="8" fill="#94a3b8">Replication B→A</text>
+
+  <line x1="885" y1="552" x2="910" y2="552" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <text x="918" y="556" font-size="8" fill="#94a3b8">Apply remote</text>
+
+  <line x1="885" y1="570" x2="910" y2="570" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <text x="918" y="574" font-size="8" fill="#94a3b8">Flow indicator</text>
+</svg>
+</div>
+
+<div class="summary-grid">
+  <div class="card">
+    <div class="card-header">
+      <div class="card-dot cyan"></div>
+      <h3>pglogical Extension</h3>
+    </div>
+    <ul>
+      <li>• Implements logical replication at publication layer</li>
+      <li>• Selective table inclusion</li>
+      <li>• Schema-level control</li>
+      <li>• Works at row level, not block level</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-header">
+      <div class="card-dot emerald"></div>
+      <h3>Bi-directional Pattern</h3>
+    </div>
+    <ul>
+      <li>• Both nodes = publisher + subscriber</li>
+      <li>• Writes on either propagate to other</li>
+      <li>• Multi-region active-active</li>
+      <li>• Distributed workload support</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-header">
+      <div class="card-dot violet"></div>
+      <h3>vs Physical Streaming</h3>
+    </div>
+    <ul>
+      <li>• Logical: table-level granularity</li>
+      <li>• Physical: whole-database replication</li>
+      <li>• Logical: selective table inclusion</li>
+      <li>• Logical: schema-level filtering</li>
+    </ul>
+  </div>
+</div>
+
+<div class="footer">
+  Bi-directional Replication with pglogical · PostgreSQL 18 · Generated 2026-12-17
+</div>
+
+</body>
+</html>
